@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -307,6 +308,34 @@ class ReportDeliveryTests(unittest.TestCase):
         runner = Mock(return_value=Mock(stdout=json.dumps([{'artifacts': cases}]).encode()))
         self.assertEqual(report_history.restore('Owner/Repo', 5, self.root / 'history', run=runner, now=self.now), [])
         self.assertEqual(runner.call_count, 1)
+
+    def history_artifact(self, **changes):
+        artifact = {'id': 17, 'name': 'ordering-report-123-2', 'created_at': self.finished, 'expired': False, 'size_in_bytes': 1,
+                    'workflow_run': {'head_branch': 'main', 'head_repository_id': 5}}
+        return {**artifact, **changes}
+
+    def test_history_artifact_expiring_soon_is_skipped(self):
+        artifact = self.history_artifact(expires_at=report_site.iso(self.now + timedelta(minutes=5)))
+        runner = Mock(return_value=Mock(stdout=json.dumps([{'artifacts': [artifact]}]).encode()))
+        self.assertEqual(report_history.restore('Owner/Repo', 5, self.root / 'history', run=runner, now=self.now), [])
+        self.assertEqual(runner.call_count, 1)
+
+    def test_history_artifact_deleted_after_listing_does_not_block_publication(self):
+        artifact = self.history_artifact(expires_at=report_site.iso(self.now + timedelta(days=1)))
+        def runner(command, **options):
+            if 'stdout' in options:
+                raise subprocess.CalledProcessError(1, command, stderr=b'gh: Not Found (HTTP 404)')
+            return Mock(stdout=json.dumps([{'artifacts': [artifact]}]).encode())
+        self.assertEqual(report_history.restore('Owner/Repo', 5, self.root / 'history', run=runner, now=self.now), [])
+
+    def test_history_download_errors_other_than_expiry_still_block_publication(self):
+        artifact = self.history_artifact(expires_at=report_site.iso(self.now + timedelta(days=1)))
+        def runner(command, **options):
+            if 'stdout' in options:
+                raise subprocess.CalledProcessError(1, command, stderr=b'gh: Bad credentials (HTTP 401)')
+            return Mock(stdout=json.dumps([{'artifacts': [artifact]}]).encode())
+        with self.assertRaisesRegex(RuntimeError, 'preserve the existing Pages deployment'):
+            report_history.restore('Owner/Repo', 5, self.root / 'history', run=runner, now=self.now)
 
     def test_trusted_history_is_downloaded_and_restored_without_git(self):
         output, _ = self.build()
