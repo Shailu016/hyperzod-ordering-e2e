@@ -10,7 +10,7 @@ The default allowed target is `https://automations-store.hyperzod.me`; other tes
 Run `npm run check:env` before live execution. Local live runs require an authenticated `gh` CLI;
 Bitbucket requires `E2E_LEASE_TOKEN` with repository contents read/write. Every runner leases its selected identity.
 Local managed runs generate a distinct email/phone by default. Trusted pull-request acceptance explicitly uses a fresh identity per invocation; scheduled GitHub runs keep the configured scheduled identity. A failed PR cleanup retains only that PR identity's lease, without blocking scheduled monitoring. Isolation does not replace cleanup or order reconciliation.
-If a runner crashes, inspect and recover its exact lease only by following [docs/LEASE-RECOVERY.md](docs/LEASE-RECOVERY.md).
+A leftover lease is recovered automatically when its owning GitHub run is reported `completed` and the lease is older than the longest job runtime (110 minutes): the next runner publishes an audit tag and removes the exact ownership commit atomically, then retries acquisition once. Local, queued/in-progress, recent, missing-metadata and failed-transaction cases stay locked and follow [docs/LEASE-RECOVERY.md](docs/LEASE-RECOVERY.md).
 
 ## Offline verification
 
