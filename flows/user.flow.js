@@ -16,6 +16,7 @@ const {
 	submitLoginIntent,
 	isLoggedIn,
 	gotoWithRetry,
+	waitForAppBoot,
 	wipeAuthKeepLocation,
 	API,
 } = require("../utils/app");
@@ -66,24 +67,43 @@ async function deleteCurrentUserViaUI(page, logPrefix) {
 			if (round === 3) throw err;
 		}
 	}
-	let clicked = false;
-	for (const btn of await deleteBtns.all()) {
-		try {
+	const visibleDeleteButton = async () => {
+		for (const btn of await deleteBtns.all()) {
 			if (!(await btn.isVisible().catch(() => false))) continue;
 			const box = await btn.boundingBox().catch(() => null);
 			if (!box || box.width === 0 || box.height === 0) continue;
-			await btn.scrollIntoViewIfNeeded().catch(() => {});
-			await btn.click({ timeout: 10_000 });
+			return btn;
+		}
+		return null;
+	};
+	const resetAndReopenProfile = async (attempt) => {
+		console.log(`[${tag}] delete button was not clickable - resetting profile and reopening (attempt ${attempt})`);
+		await gotoWithRetry(page, "/en/profile");
+		await waitForAppBoot(page);
+		await expect(editBtn, "edit profile (pencil) button").toBeVisible({ timeout: 30_000 });
+		await editBtn.click();
+		await expect(deleteBtns.filter({ visible: true }).first()).toBeVisible({ timeout: 20_000 });
+	};
+	let clicked = false;
+	for (let attempt = 1; attempt <= 3 && !clicked; attempt++) {
+		if (attempt > 1) await resetAndReopenProfile(attempt);
+		const target = await visibleDeleteButton();
+		if (!target) continue;
+		try {
+			await target.scrollIntoViewIfNeeded().catch(() => {});
+			await target.click({ timeout: 10_000 });
 			clicked = true;
-			break;
 		} catch {
-			/* try the next twin instance */
+			// A drawer transition overlay or remount can intercept pointer events
+			// on WebKit even though the button is rendered. A DOM click still
+			// reaches the app's own handler and opens the confirmation dialog.
+			try {
+				await target.dispatchEvent("click");
+				clicked = true;
+			} catch { /* panel closed or remounted - reset and retry */ }
 		}
 	}
-	if (!clicked) {
-		// Last resort: the drawer animation never reports "stable" - force it.
-		await deleteBtns.filter({ visible: true }).first().click({ timeout: 15_000 });
-	}
+	if (!clicked) throw new Error(`delete account button could not be activated (${tag})`);
 
 	// Confirm dialog (custom-popup inside v-dialog)
 	const dialog = page.locator(".v-dialog, .v-overlay__content").last();

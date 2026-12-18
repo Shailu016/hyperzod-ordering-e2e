@@ -12,8 +12,8 @@ test('identity lease creation is exclusive and release is atomic and idempotent'
   assert.equal(calls.filter((c) => c.url.endsWith('/graphql')).length, 1);
   assert.equal(calls.some((c) => c.method === 'DELETE'), false);
 });
-test('lease contention fails before tests; age never authorizes stealing', async () => {
-  const { calls, options } = fixture({ contend: true });
+test('lease contention with an active owner fails before tests', async () => {
+  const { calls, options } = fixture({ contend: true, active: true });
   await assert.rejects(acquireLease({ ...input, ...options }), (error) => {
     assert.equal(error.code, 'identity-lease-conflict');
     assert.equal(error.leaseConflict.owner, 'run-123');
@@ -24,6 +24,39 @@ test('lease contention fails before tests; age never authorizes stealing', async
     return true;
   });
   assert.equal(calls.some((c) => c.method === 'DELETE' || c.url.endsWith('/graphql')), false);
+});
+test('a completed owner inside the job-timeout margin remains locked', async () => {
+  const { calls, options } = fixture({ contend: true, acquiredAt: new Date().toISOString() });
+  await assert.rejects(acquireLease({ ...input, ...options }), (error) => {
+    assert.equal(error.code, 'identity-lease-conflict');
+    assert.equal(error.leaseConflict.owner, 'run-123');
+    return true;
+  });
+  assert.equal(calls.some((c) => c.url.endsWith('/graphql')), false);
+});
+test('a completed owner older than every job timeout is recovered with an audit tag and reacquired', async () => {
+  const { calls, refs, options } = fixture({ contend: true });
+  const release = await acquireLease({ ...input, ...options });
+  const names = [...refs.keys()];
+  assert.equal(names.length, 2);
+  assert.ok(names.some((name) => name.startsWith('refs/tags/e2e-lease-')));
+  const audit = names.find((name) => name.startsWith('refs/tags/e2e-lease-recovered-'));
+  assert.ok(audit);
+  const graphql = calls.filter((call) => call.url.endsWith('/graphql'));
+  assert.equal(graphql.length, 1);
+  assert.equal(graphql[0].body.variables.input.refUpdates.length, 2);
+  assert.equal(graphql[0].body.variables.input.refUpdates.some((update) => update.beforeOid === 'b'.repeat(40) && update.afterOid === '0'.repeat(40)), true);
+  await release();
+  assert.deepEqual([...refs.keys()], [audit]);
+});
+test('a failed atomic recovery keeps the existing owner locked', async () => {
+  const { calls, refs, options } = fixture({ contend: true, rejectUpdate: true });
+  await assert.rejects(acquireLease({ ...input, ...options }), (error) => {
+    assert.equal(error.code, 'identity-lease-conflict');
+    return true;
+  });
+  assert.equal([...refs.values()].includes('b'.repeat(40)), true);
+  assert.equal(calls.some((call) => call.method === 'DELETE'), false);
 });
 test('lost create acknowledgement is reconciled only by the exact ownership SHA', async () => {
   const { refs, options, calls } = fixture({ lostAck: true });
